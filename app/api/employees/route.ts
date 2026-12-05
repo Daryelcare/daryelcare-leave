@@ -3,6 +3,8 @@ import { allowanceColumnExists } from "@/lib/column-probe"
 import { STANDARD_ENTITLEMENT } from "@/lib/balances"
 import { supabase } from "@/lib/db"
 import { allowedBranches, canAccessBranch, requireUser, requirePermission } from "@/lib/server-auth"
+import { newStarterRtw } from "@/lib/new-starter-rtw"
+import { RTW_SETUP_MESSAGE, rtwColumnsExist } from "@/lib/document-api"
 
 // Map frontend column names to database column names
 const columnMapping: Record<string, string> = {
@@ -135,16 +137,39 @@ export async function POST(request: Request) {
     const raw = data.totalLeaveDays ?? data.annualAllowance
     const allowance = raw === undefined || raw === null || raw === "" ? STANDARD_ENTITLEMENT : Number(raw)
     if (!Number.isInteger(allowance) || allowance < 0 || allowance > 366) {
-      return NextResponse.json({ error: "The annual allowance must be a whole number of days from 0 to 366" }, { status: 400 })
+      return NextResponse.json(
+        { error: "The annual allowance must be a whole number of days from 0 to 366" },
+        { status: 400 },
+      )
     }
     const tracking = await allowanceColumnExists()
+
+    // Right to work is required for every new employee
+    const rtw = newStarterRtw(data)
+    if ("error" in rtw) return NextResponse.json({ error: rtw.error }, { status: 400 })
+    if (!(await rtwColumnsExist())) return NextResponse.json({ error: RTW_SETUP_MESSAGE }, { status: 409 })
+
+    // Employee codes are how people are matched, so they must be unique
+    const code = String(data.employeeCode).trim()
+    const { data: sameCode, error: codeError } = await supabase
+      .from("employees")
+      .select("id, name")
+      .eq("employee_code", code)
+      .limit(1)
+    if (codeError) throw codeError
+    if (sameCode && sameCode.length > 0) {
+      return NextResponse.json(
+        { error: `Employee code ${code} is already used by ${sameCode[0].name}` },
+        { status: 409 },
+      )
+    }
 
     // Insert into Supabase
     const { data: newEmployee, error } = await supabase
       .from("employees")
       .insert({
         name: data.name,
-        employee_code: data.employeeCode,
+        employee_code: code,
         job_title: data.jobTitle,
         branch: data.branch,
         days_taken: 0,
@@ -160,6 +185,23 @@ export async function POST(request: Request) {
 
     if (error) {
       throw error
+    }
+
+    // Their right to work record. If it can't be saved, the employee isn't kept
+    // either, so nobody ends up without a check on file.
+    const { error: docError } = await supabase.from("documents").insert({
+      employee_id: newEmployee.id,
+      employee_name: newEmployee.name,
+      branch: newEmployee.branch,
+      ...rtw.columns,
+    } as never)
+    if (docError) {
+      console.error("Couldn't save the new employee's right to work; removing the employee again:", docError)
+      await supabase.from("employees").delete().eq("id", newEmployee.id)
+      return NextResponse.json(
+        { error: "Couldn't save their right to work, so the employee wasn't added. Please try again." },
+        { status: 500 },
+      )
     }
 
     // Transform to match frontend types

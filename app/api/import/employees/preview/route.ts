@@ -1,90 +1,54 @@
 import { NextResponse } from "next/server"
+import { v4 as uuidv4 } from "uuid"
 import { requirePermission } from "@/lib/server-auth"
 import { importBranch } from "@/lib/import-scope"
-import * as XLSX from "xlsx"
-import { v4 as uuidv4 } from "uuid"
+import { cellText, existingCodes, readEmployeeSheet, rowRightToWork } from "@/lib/employee-import"
+import { CHECK_TYPE_LABELS } from "@/lib/document-import"
 
-// Define the expected columns
-const REQUIRED_COLUMNS = ["Full Name"] // Only name is required now
-const OPTIONAL_COLUMNS = ["Employee Code", "Job Title", "Branch", "Days Taken", "Days Remaining", "Hours"]
-const ALL_COLUMNS = [...REQUIRED_COLUMNS, ...OPTIONAL_COLUMNS]
-
+// POST /api/import/employees/preview (form data: file): what the import would
+// do, row by row, including each person's right to work. Changes nothing.
 export async function POST(request: Request) {
   try {
     const auth = await requirePermission(request, "employees_import")
     if (auth.response) return auth.response
-    // Get form data with file
-    const formData = await request.formData()
-    const file = formData.get("file") as File
+    const file = (await request.formData()).get("file")
+    if (!(file instanceof File)) return NextResponse.json({ error: "No file provided" }, { status: 400 })
 
-    if (!file) {
-      return NextResponse.json({ error: "No file provided" }, { status: 400 })
-    }
-
-    // Read file content
-    const fileBuffer = await file.arrayBuffer()
-
-    // Parse file based on extension
-    const fileExtension = file.name.split(".").pop()?.toLowerCase()
-    let rows: any[] = []
-
-    if (fileExtension === "csv") {
-      // Parse CSV
-      const fileContent = new TextDecoder().decode(fileBuffer)
-      const workbook = XLSX.read(fileContent, { type: "string" })
-      const worksheet = workbook.Sheets[workbook.SheetNames[0]]
-      rows = XLSX.utils.sheet_to_json(worksheet, { header: ALL_COLUMNS, defval: "" })
-
-      // Remove header row if it matches our expected headers
-      if (rows.length > 0 && rows[0]["Full Name"] === "Full Name") {
-        rows.shift()
-      }
-    } else {
-      // Parse Excel
-      const workbook = XLSX.read(fileBuffer, { type: "array" })
-      const worksheet = workbook.Sheets[workbook.SheetNames[0]]
-      rows = XLSX.utils.sheet_to_json(worksheet, { defval: "" })
-    }
-
-    // Process rows for preview (limit to first 100 rows for performance)
+    const rows = readEmployeeSheet(await file.arrayBuffer(), file.name)
+    const known = await existingCodes(rows.map((r) => cellText(r["Employee Code"])))
     const previewRows = rows
-      .slice(0, 100)
+      .slice(0, 500)
+      .filter((row) => cellText(row["Full Name"]))
       .map((row) => {
-        // Check if row has the required field (Full Name)
-        if (!row["Full Name"] && row["Full Name"] !== 0) {
-          return null // Skip invalid rows
-        }
-
-        // Generate employee code if not provided - Changed prefix from EMP to DCYA
-        const employeeCode = row["Employee Code"] || `DCYA-${uuidv4().substring(0, 8).toUpperCase()}`
-
+        const code = cellText(row["Employee Code"])
+        const isNew = !code || !known.has(code)
+        const scoped = importBranch(auth.user, cellText(row["Branch"]))
+        const rtw = rowRightToWork(row)
         return {
-          name: row["Full Name"],
-          employeeCode: employeeCode,
-          jobTitle: row["Job Title"] || "Unspecified", // Default job title
-          // Where it would go; for a manager, a branch that isn't theirs is shown as a problem
-          branch: (() => {
-            const scoped = importBranch(auth.user, row["Branch"])
-            return "error" in scoped ? `⚠ ${scoped.error}` : scoped.branch
-          })(),
-          daysTaken: row["Days Taken"] !== "" ? Number(row["Days Taken"]) : 0,
-          daysRemaining: row["Days Remaining"] !== "" ? Number(row["Days Remaining"]) : 28,
-          hours: row["Hours"] !== "" ? Number(row["Hours"]) : undefined, // Add hours field
+          name: cellText(row["Full Name"]),
+          employeeCode: code || `DCYA-${uuidv4().substring(0, 8).toUpperCase()}`,
+          isNew,
+          jobTitle: cellText(row["Job Title"]) || "Unspecified",
+          // For a manager, a branch that isn't theirs is shown as a problem
+          branch: "error" in scoped ? `⚠ ${scoped.error}` : scoped.branch,
+          daysTaken: cellText(row["Days Taken"]) !== "" ? Number(row["Days Taken"]) : 0,
+          daysRemaining: cellText(row["Days Remaining"]) !== "" ? Number(row["Days Remaining"]) : 28,
+          hours: cellText(row["Hours"]) !== "" ? Number(row["Hours"]) : undefined,
+          rightToWork:
+            "error" in rtw
+              ? { ok: false, text: rtw.error }
+              : rtw.rtw
+                ? {
+                    ok: true,
+                    text: `${CHECK_TYPE_LABELS[rtw.rtw.basis]}${rtw.rtw.expiry ? ` · ${rtw.rtw.expiry}` : ""}`,
+                  }
+                : { ok: true, text: isNew ? "Not added (add later in Documents)" : "No change" },
         }
       })
-      .filter(Boolean) // Remove null entries
 
-    return NextResponse.json({
-      data: previewRows,
-      total: rows.length,
-    })
+    return NextResponse.json({ data: previewRows, total: rows.length })
   } catch (error) {
-    console.error("Preview error:", error)
-    return NextResponse.json(
-      {
-        error: error instanceof Error ? error.message : "An unexpected error occurred",
-      },
-      { status: 500 },
-    )
+    console.error("Employee import preview failed:", error)
+    return NextResponse.json({ error: "Couldn't read that file. Check it's the template." }, { status: 500 })
   }
 }

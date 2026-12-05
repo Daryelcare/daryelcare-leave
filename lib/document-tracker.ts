@@ -107,7 +107,11 @@ export type TrackerSummary = {
   expiring: { people: number; documents: number }
   missing: number
   rtwAction: number
-  /** Dated documents not yet expired, out of dated documents plus people with nothing on file */
+  /**
+   * People whose right to work is in date, out of everyone: a date that hasn't
+   * passed, or British/Irish or permanent permission (never due). Expired and
+   * missing (no record, or no date where one is needed) count against it.
+   */
   inDate: { ok: number; total: number; percent: number | null }
 }
 
@@ -128,9 +132,8 @@ export function trackerSummary(rows: TrackerDocument[]): TrackerSummary {
     out.expiring.documents += s.expiring
     if (s.missing) out.missing++
     if (s.rtwAction) out.rtwAction++
-    const dated = entriesFor(row).filter((e) => e.days !== null)
-    out.inDate.total += dated.length + (s.missing ? 1 : 0)
-    out.inDate.ok += dated.filter((e) => (e.days as number) > 0).length
+    out.inDate.total++
+    if (s.rtw === "ok" || s.rtw === "due" || s.rtw === "not_needed") out.inDate.ok++
   }
   out.inDate.percent = out.inDate.total ? Math.floor((out.inDate.ok / out.inDate.total) * 100) : null
   return out
