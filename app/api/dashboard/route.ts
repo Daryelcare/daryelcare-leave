@@ -4,6 +4,8 @@ import { requireUser, allowedBranches } from "@/lib/server-auth"
 import { addDays, startOfWeek, toIsoDate, todayUtc } from "@/lib/dates"
 import { getLeaveBetween, resolveBranchFilter } from "@/lib/leave-data"
 import { DOCUMENT_FIELDS, withLiveDaysLeft } from "@/lib/document-status"
+import { fetchAllRows } from "@/lib/fetch-all"
+import { isOneOff } from "@/lib/rtw"
 
 // At or below this many days remaining counts as a "low" balance
 const LOW_BALANCE_DAYS = 5
@@ -98,10 +100,36 @@ export async function GET(request: Request) {
         }
       }
       items.sort((a, b) => a.daysLeft - b.daysLeft)
+
+      // Current staff with no right to work on file (as the Documents page
+      // counts it): no record, a type that needs a date but has none, or no
+      // type and no date for someone who isn't British or EU
+      const staff = await fetchAllRows<{ id: string; name: string; branch: string; status: string | null }>(
+        (from, to) => {
+          let q = supabase.from("employees").select("id, name, branch, status")
+          if (branches) q = q.in("branch", branches)
+          return q.order("name").order("id").range(from, to)
+        },
+      )
+      const byEmployee = new Map((data || []).map((d) => [d.employee_id, d]))
+      const noRightToWork = staff
+        .filter((p) => (p.status || "active").toLowerCase() !== "inactive")
+        .filter((p) => {
+          const d = byEmployee.get(p.id)
+          if (!d) return true
+          if (isOneOff(d.rtw_basis as never)) return false
+          if (d.right_to_work_expiry) return false
+          return !!d.rtw_basis || (d.status || "").toUpperCase() === "NON-EU"
+        })
+
       documents = {
         warningDays: DOCUMENT_WARNING_DAYS,
         expired: items.filter((i) => i.daysLeft <= 0),
         expiringSoon: items.filter((i) => i.daysLeft > 0),
+        noRightToWork: {
+          count: noRightToWork.length,
+          people: noRightToWork.slice(0, 6).map((p) => ({ id: p.id, name: p.name, branch: p.branch })),
+        },
       }
     }
 

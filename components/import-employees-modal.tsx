@@ -33,6 +33,8 @@ type PreviewData = {
   branch: string
   daysTaken: number
   daysRemaining: number
+  isNew?: boolean
+  rightToWork?: { ok: boolean; text: string }
 }
 
 export function ImportEmployeesModal({ open, onOpenChange }: ImportEmployeesModalProps) {
@@ -324,34 +326,55 @@ export function ImportEmployeesModal({ open, onOpenChange }: ImportEmployeesModa
               </div>
             </div>
 
+            {previewData.some((r) => r.rightToWork && !r.rightToWork.ok) && (
+              <p className="rounded-2xl bg-destructive-soft px-4 py-3 text-sm text-destructive">
+                {previewData.filter((r) => r.rightToWork && !r.rightToWork.ok).length} row(s) have right to work details
+                that aren&apos;t valid and will be skipped. Fix them, or clear Check Type and Right to Work Expiry to
+                add them without it.
+              </p>
+            )}
             <div className="border rounded-md overflow-hidden">
               <div className="max-h-[400px] overflow-auto">
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead>Full name</TableHead>
-                      <TableHead>Employee code</TableHead>
+                      <TableHead>Employee</TableHead>
                       <TableHead>Job title</TableHead>
                       <TableHead>Branch</TableHead>
-                      <TableHead>Days taken</TableHead>
-                      <TableHead>Days remaining</TableHead>
+                      <TableHead>Leave</TableHead>
+                      <TableHead>Right to work</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {previewData.length > 0 ? (
                       previewData.map((row, index) => (
                         <TableRow key={index}>
-                          <TableCell>{row.name}</TableCell>
-                          <TableCell>{row.employeeCode}</TableCell>
+                          <TableCell>
+                            <span className="block font-medium">{row.name}</span>
+                            <span className="block text-xs text-muted-foreground">
+                              {row.employeeCode}
+                              {row.isNew === false ? " · already in the app" : row.isNew ? " · new" : ""}
+                            </span>
+                          </TableCell>
                           <TableCell>{row.jobTitle}</TableCell>
                           <TableCell>{row.branch}</TableCell>
-                          <TableCell>{row.daysTaken}</TableCell>
-                          <TableCell>{row.daysRemaining}</TableCell>
+                          <TableCell className="whitespace-nowrap text-xs">
+                            {row.daysTaken} taken · {row.daysRemaining} left
+                          </TableCell>
+                          <TableCell
+                            className={
+                              row.rightToWork && !row.rightToWork.ok
+                                ? "text-xs font-medium text-destructive"
+                                : "text-xs"
+                            }
+                          >
+                            {row.rightToWork?.text ?? "—"}
+                          </TableCell>
                         </TableRow>
                       ))
                     ) : (
                       <TableRow>
-                        <TableCell colSpan={6} className="text-center py-4">
+                        <TableCell colSpan={5} className="text-center py-4">
                           No data to preview
                         </TableCell>
                       </TableRow>
@@ -474,7 +497,16 @@ export function ImportEmployeesModal({ open, onOpenChange }: ImportEmployeesModa
                 <li>Job Title (optional, defaults to &quot;Unspecified&quot;)</li>
                 <li>Branch (optional, defaults to &quot;Unassigned&quot;)</li>
                 <li>Days Taken (optional, defaults to 0)</li>
-                <li>Days Remaining (optional, defaults to 25)</li>
+                <li>Days Remaining (optional, defaults to 28)</li>
+                <li>
+                  Check Type (optional): British or Irish citizen, Permanent permission, Time-limited permission or
+                  Pending application. Anyone without it shows under Documents → No dates
+                </li>
+                <li>
+                  Right to Work Expiry: when their permission ends (time-limited), or the date to check again (pending
+                  application); dd/mm/yyyy
+                </li>
+                <li>Sponsored and 20 Hours (optional): yes or no</li>
               </ul>
             </div>
           </div>

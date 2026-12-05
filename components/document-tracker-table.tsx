@@ -796,13 +796,13 @@ export function DocumentTrackerTable() {
       <section aria-label="Documents at a glance" className="tile-tray grid-cols-2 sm:grid-cols-3 lg:grid-cols-5">
         <StatCard
           className="col-span-2 sm:col-span-1"
-          label="In date"
+          label="Right to work in date"
           icon={ShieldCheck}
           value={summary.inDate.percent === null ? "—" : `${summary.inDate.percent}%`}
           detail={
             summary.inDate.total
-              ? `${summary.inDate.ok} of ${docsNote(summary.inDate.total)}; nothing on file counts against it`
-              : "No expiry dates recorded yet"
+              ? `${summary.inDate.ok} of ${plural(summary.inDate.total, "person", "people")}; British, Irish and permanent count as in date`
+              : "No one to check yet"
           }
           loading={isLoading}
         />

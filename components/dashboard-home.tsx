@@ -63,7 +63,12 @@ type DashboardData = {
   offToday: LeaveEntry[]
   offThisWeek: LeaveEntry[]
   balances: { lowThreshold: number; negative: BalanceEntry[]; low: BalanceEntry[] }
-  documents: { warningDays: number; expired: DocumentEntry[]; expiringSoon: DocumentEntry[] } | null
+  documents: {
+    warningDays: number
+    expired: DocumentEntry[]
+    expiringSoon: DocumentEntry[]
+    noRightToWork?: { count: number; people: { id: string; name: string; branch: string }[] }
+  } | null
 }
 
 const LIST_LIMIT = 6
@@ -281,7 +286,6 @@ export function DashboardHome() {
               title={range === "today" ? "Everyone is in today" : "No leave this week"}
               description="Approved leave will appear here."
               compact
-              
             />
           )}
         </section>
@@ -318,6 +322,39 @@ export function DashboardHome() {
               </ul>
               <PanelFooter href="/dashboard/leave-management?status=Pending&year=all">
                 {pending.length > LIST_LIMIT ? `${pending.length - LIST_LIMIT} more to decide` : "Open pending leave"}
+              </PanelFooter>
+            </section>
+          )}
+          {isAdmin && !isLoading && (data?.documents?.noRightToWork?.count ?? 0) > 0 && (
+            <section className="surface overflow-hidden" aria-label="No right to work on file">
+              <PanelHeading
+                title="No right to work on file"
+                description="Current staff with no right to work check recorded"
+                count={data?.documents?.noRightToWork?.count}
+              />
+              <ul className="flex flex-col gap-1.5 px-3 pb-3 [&>li]:rounded-2xl [&>li]:bg-background [&>li>*]:rounded-2xl">
+                {data?.documents?.noRightToWork?.people.map((p) => (
+                  <li key={p.id}>
+                    <Link
+                      href={`/dashboard/employees?person=${encodeURIComponent(p.id)}`}
+                      className="flex items-center gap-3 px-5 py-3 transition-colors hover:bg-muted/50 sm:px-6"
+                    >
+                      <Avatar name={p.name} className="h-8 w-8 text-xs" />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-semibold">{p.name}</p>
+                        <p className="truncate text-xs text-muted-foreground">{p.branch}</p>
+                      </div>
+                      <Badge dot variant="warning" className="shrink-0">
+                        Missing
+                      </Badge>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+              <PanelFooter href="/dashboard/document-tracker?type=rightToWork&expiry=none">
+                {(data?.documents?.noRightToWork?.count ?? 0) > LIST_LIMIT
+                  ? `${(data?.documents?.noRightToWork?.count ?? 0) - LIST_LIMIT} more · add their right to work`
+                  : "Add their right to work"}
               </PanelFooter>
             </section>
           )}
@@ -364,12 +401,7 @@ export function DashboardHome() {
                   </PanelFooter>
                 </>
               ) : (
-                <EmptyState
-                  icon={ShieldCheck}
-                  title="Right to work all in date"
-                  compact
-                  
-                />
+                <EmptyState icon={ShieldCheck} title="Right to work all in date" compact />
               )}
               {/* Other documents: a quiet one-line summary */}
               {!isLoading && otherDocumentItems.length > 0 && (
@@ -424,7 +456,7 @@ export function DashboardHome() {
                 </PanelFooter>
               </>
             ) : (
-              <EmptyState icon={Scale} title="Nobody is low on leave" compact  />
+              <EmptyState icon={Scale} title="Nobody is low on leave" compact />
             )}
           </section>
         </div>
