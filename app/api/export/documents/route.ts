@@ -1,6 +1,8 @@
 import { isRtwBasis } from "@/lib/rtw"
 import { NextResponse } from "next/server"
 import { supabase } from "@/lib/db"
+import { fetchAllRows } from "@/lib/fetch-all"
+import type { DocumentRow } from "@/lib/database.types"
 import { matchesDocumentStatus, withLiveDaysLeft } from "@/lib/document-status"
 import * as XLSX from "xlsx"
 import type { EmployeeDocument } from "@/lib/types"
@@ -20,53 +22,37 @@ export async function POST(request: Request) {
     const sortColumn = (formData.get("sortColumn") as string) || "employee_name"
     const sortOrder = (formData.get("sortOrder") as string) || "asc"
 
-    // Fetch all documents
-    let query = supabase.from("documents").select("*")
-
-    // Apply filters
     // Only the branches this user may see
     const allowed = allowedBranches(auth.user)
-    if (branch && branch !== "all") {
-      if (!canAccessBranch(auth.user, branch))
-        return NextResponse.json({ error: "You can only export your own branches" }, { status: 403 })
-      query = query.eq("branch", branch)
-    } else if (allowed) {
-      query = query.in("branch", allowed.length ? allowed : ["\u0000"])
+    if (branch && branch !== "all" && !canAccessBranch(auth.user, branch))
+      return NextResponse.json({ error: "You can only export your own branches" }, { status: 403 })
+
+    // Map frontend column names to database column names
+    const columnMapping: Record<string, string> = {
+      employeeName: "employee_name",
+      branch: "branch",
+      status: "status",
+      country: "country",
+      passportExpiry: "passport_expiry",
+      passportDaysLeft: "passport_days_left",
+      rightToWorkExpiry: "right_to_work_expiry",
+      rightToWorkDaysLeft: "right_to_work_days_left",
+      brpExpiry: "brp_expiry",
+      brpDaysLeft: "brp_days_left",
+      otherDocumentExpiry: "other_document_expiry",
+      otherDocumentDaysLeft: "other_document_days_left",
     }
+    const dbColumn = columnMapping[sortColumn] || "employee_name"
+    const ascending = sortOrder.toLowerCase() !== "desc"
 
-    if (search) {
-      query = query.or(`employee_name.ilike.%${search}%,country.ilike.%${search}%`)
-    }
-
-    // Apply sorting
-    if (sortColumn && sortOrder) {
-      // Map frontend column names to database column names
-      const columnMapping: Record<string, string> = {
-        employeeName: "employee_name",
-        branch: "branch",
-        status: "status",
-        country: "country",
-        passportExpiry: "passport_expiry",
-        passportDaysLeft: "passport_days_left",
-        rightToWorkExpiry: "right_to_work_expiry",
-        rightToWorkDaysLeft: "right_to_work_days_left",
-        brpExpiry: "brp_expiry",
-        brpDaysLeft: "brp_days_left",
-        otherDocumentExpiry: "other_document_expiry",
-        otherDocumentDaysLeft: "other_document_days_left",
-      }
-
-      const dbColumn = columnMapping[sortColumn] || sortColumn
-      const order = sortOrder.toLowerCase() === "desc" ? false : true
-      query = query.order(dbColumn, { ascending: order })
-    }
-
-    // Execute the query
-    const { data, error } = await query
-
-    if (error) {
-      throw error
-    }
+    // Every matching record, a page at a time (the database returns at most 1000 per request)
+    const data = await fetchAllRows<DocumentRow>((from, to) => {
+      let query = supabase.from("documents").select("*")
+      if (branch && branch !== "all") query = query.eq("branch", branch)
+      else if (allowed) query = query.in("branch", allowed.length ? allowed : ["\u0000"])
+      if (search) query = query.or(`employee_name.ilike.%${search}%,country.ilike.%${search}%`)
+      return query.order(dbColumn, { ascending }).order("id").range(from, to)
+    })
 
     // Recalculate days left from the expiry dates (the stored values go stale),
     // then apply the status filter on the fresh numbers
