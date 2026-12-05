@@ -1,4 +1,8 @@
-import { supabase } from "@/lib/supabase"
+// Server only: runs from the export API routes with the server's own database
+// access (the public browser key can't read the locked tables)
+import { supabase } from "@/lib/db"
+import { fetchAllRows } from "@/lib/fetch-all"
+import type { EmployeeRow, LeaveRequestRow } from "@/lib/database.types"
 import { parseDateToUtc } from "@/lib/dates"
 import type { LeaveRequest, Employee } from "@/lib/types"
 import {
@@ -30,37 +34,21 @@ export async function exportEmployees(formData: FormData) {
       hours: "hours",
     }
 
-    // Build the query
-    let query = supabase.from("employees").select("*")
-
-    // Apply filters
-    if (branch && branch !== "all") {
-      query = query.eq("branch", branch)
-    }
     // Set by the API route from the signed-in user: managers only get their branches
     const limit = formData.get("allowedBranches")
-    if (typeof limit === "string") query = query.in("branch", JSON.parse(limit).length ? JSON.parse(limit) : ["\u0000"])
+    const allowed: string[] | null = typeof limit === "string" ? JSON.parse(limit) : null
+    const term = (search || "").replace(/[,()%*\\]/g, " ").trim()
 
-    if (search) {
-      query = query.or(`name.ilike.%${search}%,employee_code.ilike.%${search}%`)
-    }
-
-    // Apply sorting
-    if (sortColumn && sortOrder) {
-      const dbColumn = columnMapping[sortColumn] || sortColumn
-      const order = sortOrder.toLowerCase() === "desc" ? false : true
-      query = query.order(dbColumn, { ascending: order })
-    } else {
-      // Default sorting by name
-      query = query.order("name", { ascending: true })
-    }
-
-    // Execute the query
-    const { data, error } = await query
-
-    if (error) {
-      throw error
-    }
+    // Every matching row, a page at a time (the database returns at most 1000 per request)
+    const data = await fetchAllRows<EmployeeRow>((from, to) => {
+      let query = supabase.from("employees").select("*")
+      if (branch && branch !== "all") query = query.eq("branch", branch)
+      if (allowed) query = query.in("branch", allowed.length ? allowed : ["\u0000"])
+      if (term) query = query.or(`name.ilike.%${term}%,employee_code.ilike.%${term}%`)
+      const dbColumn = (sortColumn && columnMapping[sortColumn]) || "name"
+      const ascending = (sortOrder || "asc").toLowerCase() !== "desc"
+      return query.order(dbColumn, { ascending }).order("id").range(from, to)
+    })
 
     // Transform the data to match our frontend types
     const employees: Employee[] = data
@@ -145,44 +133,24 @@ export async function exportLeaveRequests(formData: FormData) {
       submittedDate: "submitted_date",
     }
 
-    // Build the query - don't use pagination limits when exporting all
-    let query = supabase.from("leave_requests").select("*")
-
-    // Apply filters
-    if (branch && branch !== "all") {
-      query = query.eq("branch", branch)
-    }
     // Set by the API route from the signed-in user: managers only get their branches
     const limit = formData.get("allowedBranches")
-    if (typeof limit === "string") query = query.in("branch", JSON.parse(limit).length ? JSON.parse(limit) : ["\u0000"])
+    const allowed: string[] | null = typeof limit === "string" ? JSON.parse(limit) : null
 
-    if (type && type !== "all") {
-      query = query.eq("type", type)
-    }
-
-    if (employee) {
-      query = query.ilike("employee_name", `%${employee}%`)
-    }
-
-    if (employeeId) {
-      query = query.eq("employee_id", employeeId)
-    }
-
-    // Apply sorting if provided
-    if (sortColumn && sortDirection && columnMapping[sortColumn]) {
-      const dbColumn = columnMapping[sortColumn]
-      query = query.order(dbColumn, { ascending: sortDirection === "asc" })
-    } else {
-      // Default sorting by submitted_date descending (newest first)
-      query = query.order("submitted_date", { ascending: false })
-    }
-
-    // Execute the query - get ALL records for export
-    const { data: allRows, error } = await query
-
-    if (error) {
-      throw error
-    }
+    // Every matching row, a page at a time (the database returns at most 1000 per request)
+    const allRows = await fetchAllRows<LeaveRequestRow>((from, to) => {
+      let query = supabase.from("leave_requests").select("*")
+      if (branch && branch !== "all") query = query.eq("branch", branch)
+      if (allowed) query = query.in("branch", allowed.length ? allowed : ["\u0000"])
+      if (type && type !== "all") query = query.eq("type", type)
+      if (employee) query = query.ilike("employee_name", `%${employee}%`)
+      if (employeeId) query = query.eq("employee_id", employeeId)
+      const sorted =
+        sortColumn && sortDirection && columnMapping[sortColumn]
+          ? query.order(columnMapping[sortColumn], { ascending: sortDirection === "asc" })
+          : query.order("submitted_date", { ascending: false }) // newest first
+      return sorted.order("id").range(from, to)
+    })
 
     // Date range: dates are stored as DD/MM/YYYY text, which doesn't sort by
     // date, so compare real dates here rather than in the query
@@ -208,7 +176,9 @@ export async function exportLeaveRequests(formData: FormData) {
     if (data && data.length > 0) {
       try {
         // Fetch all employees and create a mapping
-        const { data: employees } = await supabase.from("employees").select("id, employee_code, hours")
+        const employees = await fetchAllRows<Pick<EmployeeRow, "id" | "employee_code" | "hours">>((from, to) =>
+          supabase.from("employees").select("id, employee_code, hours").order("id").range(from, to),
+        )
 
         if (employees) {
           // Create maps of employee IDs to employee codes and hours
