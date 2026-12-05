@@ -2,16 +2,20 @@
 
 // "Who's on leave", as on CarerHR's client admin Leave page: pick today, this
 // week, this month or your own dates and see everyone with approved leave in
-// that period. Branch managers only see their own branches (the API scopes it).
+// that period, for one branch or all of them, and export exactly that list as
+// CSV. Branch managers only see their own branches (the API scopes it too).
 
 import { useEffect, useMemo, useState } from "react"
 import { leaveTypeColour } from "@/lib/leave-type-colour"
 import { useQuery } from "@tanstack/react-query"
-import { AlertTriangle, Loader2, PartyPopper, Users } from "lucide-react"
+import { AlertTriangle, Download, Loader2, PartyPopper, Users } from "lucide-react"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import { DatePicker } from "@/components/ui/date-picker"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { useBranches } from "@/hooks/use-branches"
+import { useApp, useCan } from "./app-provider"
 import { Avatar, plural } from "./page-kit"
 import { fetchWithAuth } from "@/lib/api-utils"
 import {
@@ -20,7 +24,9 @@ import {
   localDateToUtc,
   startOfWeek,
   toIsoDate,
+  parseDateToUtc,
   todayUtc,
+  toUkDate,
   utcToLocalDate,
 } from "@/lib/dates"
 import { cn } from "@/lib/utils"
@@ -59,7 +65,58 @@ function presetRange(preset: Exclude<Preset, "custom">, today: number): { from: 
   }
 }
 
-export function WhosOnLeaveDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+/** "16/11/2026" for an ISO or UK date */
+const ukDate = (value: string) => {
+  const t = parseDateToUtc(value)
+  return t === null ? value : toUkDate(t)
+}
+
+const csvCell = (v: string | number) => {
+  const text = String(v)
+  return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
+}
+
+/** Downloads the rows shown as CSV (opens in Excel, keeps names with accents) */
+function downloadCsv(rows: LeaveEntry[], from: string, to: string, branch: string) {
+  const lines = [
+    ["Employee", "Branch", "Leave type", "Start date", "End date", "Days"],
+    ...rows.map((r) => [r.employeeName, r.branch, r.type, ukDate(r.start), ukDate(r.end), r.duration]),
+  ].map((line) => line.map(csvCell).join(","))
+  const blob = new Blob(["\uFEFF" + lines.join("\r\n") + "\r\n"], { type: "text/csv;charset=utf-8" })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement("a")
+  const place = branch === "all" ? "all-branches" : branch.toLowerCase().replace(/[^a-z0-9]+/g, "-")
+  a.href = url
+  a.download = `whos-on-leave-${place}-${from}${from === to ? "" : `-to-${to}`}.csv`
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  URL.revokeObjectURL(url)
+}
+
+export function WhosOnLeaveDialog({
+  open,
+  onOpenChange,
+  initialBranch = "all",
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  /** The branch the Leave page is showing, so the two agree */
+  initialBranch?: string
+}) {
+  const { user } = useApp()
+  const can = useCan()
+  const isAdmin = user?.role === "admin"
+  const { data: allBranches = [] } = useBranches()
+  // Admins choose from every branch; managers from their own
+  const branchOptions = useMemo(
+    () => (isAdmin ? allBranches.map((b) => b.name) : [...(user?.branches ?? [])].sort()),
+    [isAdmin, allBranches, user?.branches],
+  )
+  const [branch, setBranch] = useState(initialBranch)
+  useEffect(() => {
+    if (open) setBranch(initialBranch)
+  }, [open, initialBranch])
   const [preset, setPreset] = useState<Preset>("today")
   // Read "today" when the dialog opens, so a page left open overnight moves on
   const [today, setToday] = useState(() => todayUtc())
@@ -79,8 +136,8 @@ export function WhosOnLeaveDialog({ open, onOpenChange }: { open: boolean; onOpe
   const to = range ? toIsoDate(range.to) : ""
 
   const { data, isLoading, isError, refetch, isFetching } = useQuery<{ leaves: LeaveEntry[] }>({
-    queryKey: ["whos-on-leave", from, to],
-    queryFn: () => fetchWithAuth(`/api/leave-calendar?from=${from}&to=${to}&branch=all`),
+    queryKey: ["whos-on-leave", from, to, branch],
+    queryFn: () => fetchWithAuth(`/api/leave-calendar?from=${from}&to=${to}&branch=${encodeURIComponent(branch)}`),
     enabled: open && !badRange,
     retry: 1,
   })
@@ -123,31 +180,46 @@ export function WhosOnLeaveDialog({ open, onOpenChange }: { open: boolean; onOpe
         </DialogHeader>
 
         <div className="space-y-3 px-5 pb-3 sm:px-6">
-          <div
-            role="group"
-            aria-label="Period"
-            className="grid w-full grid-cols-4 gap-1 rounded-full bg-secondary p-1 sm:inline-flex sm:w-auto"
-          >
-            {PRESETS.map((p) => {
-              const active = preset === p.value
-              return (
-                <button
-                  key={p.value}
-                  type="button"
-                  onClick={() => setPreset(p.value)}
-                  aria-pressed={active}
-                  className={cn(
-                    "h-8 whitespace-nowrap rounded-full px-1.5 text-[13px] font-semibold transition-colors duration-150 sm:px-3.5",
-                    "focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/30",
-                    active
-                      ? "bg-primary text-primary-foreground"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  {p.label}
-                </button>
-              )
-            })}
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <div
+              role="group"
+              aria-label="Period"
+              className="grid w-full grid-cols-4 gap-1 rounded-full bg-secondary p-1 sm:inline-flex sm:w-auto"
+            >
+              {PRESETS.map((p) => {
+                const active = preset === p.value
+                return (
+                  <button
+                    key={p.value}
+                    type="button"
+                    onClick={() => setPreset(p.value)}
+                    aria-pressed={active}
+                    className={cn(
+                      "h-8 whitespace-nowrap rounded-full px-1.5 text-[13px] font-semibold transition-colors duration-150 sm:px-3.5",
+                      "focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/30",
+                      active ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    {p.label}
+                  </button>
+                )
+              })}
+            </div>
+            {branchOptions.length > 1 && (
+              <Select value={branch} onValueChange={setBranch}>
+                <SelectTrigger aria-label="Branch" className="h-10 sm:ml-auto sm:w-[180px]">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">{isAdmin ? "All branches" : "All my branches"}</SelectItem>
+                  {branchOptions.map((b) => (
+                    <SelectItem key={b} value={b}>
+                      {b}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
           </div>
 
           {preset === "custom" && (
@@ -174,6 +246,19 @@ export function WhosOnLeaveDialog({ open, onOpenChange }: { open: boolean; onOpe
             </div>
           )}
         </div>
+
+        {can("export") && !badRange && !isLoading && !isError && rows.length > 0 && (
+          <div className="flex items-center justify-between gap-3 px-5 pb-3 sm:px-6">
+            <span className="text-xs text-muted-foreground">
+              {plural(rows.length, "booking")} ·{" "}
+              {branch === "all" ? (isAdmin ? "all branches" : "all your branches") : branch}
+            </span>
+            <Button size="sm" variant="outline" className="gap-2" onClick={() => downloadCsv(rows, from, to, branch)}>
+              <Download className="h-4 w-4" />
+              Export CSV
+            </Button>
+          </div>
+        )}
 
         <div className="max-h-[55vh] overflow-y-auto px-3 pb-5 sm:px-4">
           {badRange ? null : isLoading ? (
