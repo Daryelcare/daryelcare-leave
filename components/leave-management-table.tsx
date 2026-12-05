@@ -1362,7 +1362,7 @@ export function LeaveManagementTable() {
 
       <AddLeaveModal open={isAddModalOpen} onOpenChange={setIsAddModalOpen} />
       <EditLeaveModal leave={leaveToEdit} open={!!leaveToEdit} onOpenChange={(o) => !o && setLeaveToEdit(null)} />
-      <WhosOnLeaveDialog open={onLeaveOpen} onOpenChange={setOnLeaveOpen} />
+      <WhosOnLeaveDialog open={onLeaveOpen} onOpenChange={setOnLeaveOpen} initialBranch={selectedBranch} />
       <OverEntitlementDialog people={overPeople} open={overOpen} onOpenChange={setOverOpen} />
     </div>
   )
